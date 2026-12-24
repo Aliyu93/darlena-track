@@ -1,5 +1,5 @@
 /*!
- * darlena-track v0.2.6
+ * darlena-track v0.3.1
  * First-party ad-click and visitor log for darlena.com, served from jsDelivr
  * (loaded through Salla custom code or GTM; no theme change).
  *
@@ -16,7 +16,7 @@
  *   ids            platform cookies that appear after the page view (Snap/Meta/TikTok pixels load later)
  *   identify       Salla customer appears on a page after its page view was sent
  *   add_to_cart    Salla cart event (extra signal only)
- *   checkout_start click on the cart's checkout button (extra signal only)
+ *   checkout_start cart checkout or a confirmed Buy now handoff (extra signal only)
  *   purchase       thank-you page: the order number with the buyer's own browser at the moment of
  *                  purchase. Salla's server-side order sometimes has the payment company's server IP /
  *                  browser instead of the buyer's; this fills that gap. Salla's orders stay the truth.
@@ -43,7 +43,7 @@
     if (!w || !d || !w.location || (w.__dlTrack && w.__dlTrack.version)) return;
   } catch (e) { return; }
 
-  var VERSION = '0.2.6';
+  var VERSION = '0.3.1';
   var cfg = w.DL_TRACK_CONFIG || {};
   var ENDPOINT = cfg.endpoint || 'https://darlena.shop/collectTouch';
   var ENDPOINT_V4 = cfg.endpointV4 === null ? null : (cfg.endpointV4 || 'https://darlena.co/collectTouch');
@@ -851,6 +851,15 @@
       checkIdentity('checkout');
       enqueue(make('checkout_start', {lurl: landingInfo().lurl, ids: platformIds(), pc: priorClicks(),
         cart_id: cart, ua: ua, tp: readTouches(now())}), true);
+    });
+  };
+  // The theme deduplicates Salla's successful mini-checkout responses. The separate
+  // cart in SDK storage and its reminder / dedup key must never be used here.
+  api.buyNowCheckout = function (item) {
+    safe(function () {
+      enqueue(make('checkout_start', {via: 'buy_now', pid: item.pid, total: item.total,
+        items: item.quantity, data: {currency: item.currency}, lurl: landingInfo().lurl,
+        ids: platformIds(), pc: priorClicks(), ua: ua, tp: readTouches(now())}), true);
     });
   };
   api.spaPageview = function (opts) {

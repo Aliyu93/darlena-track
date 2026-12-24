@@ -467,6 +467,33 @@ test('Start landing before hydration, SPA cart, callback and SDK reset', async (
   assert.strictEqual(evsOf(api).at(-1).cart_id, null);
 });
 
+test('Buy now carries ad and buyer data without borrowing a cart or consuming its checkout', async () => {
+  const cart = '3214000123456789012';
+  const salla = {storage: {get: key => key === 'cart.id' ? cart : null},
+    config: {get: () => ({id: 123, phone: USER.mobile})}};
+  const {api} = makeEnv({salla, cookies: '_ttp=browser',
+    url: 'https://darlena.com/p123456?ttclid=click123'});
+  await wait(40);
+  api.buyNowCheckout({pid: '123456', total: 70.02, quantity: 2, currency: 'SAR', url: 'private'});
+  const e = evsOf(api).at(-1);
+  assert.strictEqual(e.t, 'checkout_start');
+  assert.strictEqual(e.via, 'buy_now');
+  assert.strictEqual(e.pid, '123456');
+  assert.strictEqual(e.total, 70.02);
+  assert.strictEqual(e.items, 2);
+  assert.strictEqual(e.data.currency, 'SAR');
+  assert.strictEqual(e.cart_id, undefined);
+  assert.strictEqual(e.ids._ttp, 'browser');
+  assert.strictEqual(e.pc.tt, 'click123');
+  assert.strictEqual(e.ph, sha('966512345678'));
+  assert.ok(!JSON.stringify(e).includes('private'));
+  api.checkoutStart(cart);
+  api.checkoutStart(cart);
+  const checkouts = evsOf(api).filter(v => v.t === 'checkout_start');
+  assert.strictEqual(checkouts.length, 2);
+  assert.strictEqual(checkouts[1].cart_id, cart);
+});
+
 test('a replayed landing does not replace a newer stored click or renew its date', async () => {
   const ts = Date.now() - 3600000;
   const storage = memoryStorage({tiktok_ttclid: 'newer', tiktok_ttclid_ts: String(ts),
