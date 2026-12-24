@@ -1,5 +1,5 @@
 /*!
- * darlena-track v0.2.5
+ * darlena-track v0.2.6
  * First-party ad-click and visitor log for darlena.com, served from jsDelivr
  * (loaded through Salla custom code or GTM; no theme change).
  *
@@ -43,7 +43,7 @@
     if (!w || !d || !w.location || (w.__dlTrack && w.__dlTrack.version)) return;
   } catch (e) { return; }
 
-  var VERSION = '0.2.5';
+  var VERSION = '0.2.6';
   var cfg = w.DL_TRACK_CONFIG || {};
   var ENDPOINT = cfg.endpoint || 'https://darlena.shop/collectTouch';
   var ENDPOINT_V4 = cfg.endpointV4 === null ? null : (cfg.endpointV4 || 'https://darlena.co/collectTouch');
@@ -69,7 +69,7 @@
   // Keys whose values are never logged (personal data or secrets); the key itself is kept.
   var DENY_KEY = /^(token|access_token|id_token|auth|authorization|code|otp|password|pass|pwd|data|email|e-?mail|phone|mobile|tel|name|first_?name|last_?name|address|national_?id|iban|card)$/i;
   // Cookies that identify the visitor to ad platforms (raw values; the server normalises them).
-  var COOKIES = ['_scid', '_scclid', '_ttp', '_fbp', '_fbc', '_ga', '_gcl_aw', '_gcl_au', '_pin_unauth', '_epik'];
+  var COOKIES = ['_scid', '_scclid', '_ttp', '_fbp', '_fbc', '_ga', '_gcl_aw', '_gcl_au', '_gcl_gb', '_gcl_dc', '_pin_unauth', '_epik'];
 
   var api = {
     version: VERSION, dryRun: DRY_RUN, sent: [], queue: [],
@@ -193,7 +193,7 @@
       if (!k || DENY_KEY.test(k)) continue;
       if (AD_KEY.test(k) && !(/^fbclid$/i.test(k) && placeholderFbclid(v))) ad = true;
       if (!Object.prototype.hasOwnProperty.call(out, k)) n++;
-      out[k] = trunc(v, MAX_VALUE);
+      out[k] = trunc(v, /^(_?sccid|ttclid|fbclid|gclid|gbraid|wbraid|dclid)$/i.test(k) ? 512 : MAX_VALUE);
     }
     return {q: out, ad: ad, n: n};
   }
@@ -232,11 +232,13 @@
     var t = {ts: ts, k: kind, s: touchSource(q, refHostName)};
     var fields = [['a', ['ad-id', 'adid']], ['us', ['utm_source']], ['um', ['utm_medium']], ['uc', ['utm_campaign']],
       ['ux', ['utm_content']], ['ut', ['utm_term']], ['ui', ['utm_id']], ['sc', ['sccid', '_sccid']], ['tt', ['ttclid']],
-      ['fb', ['fbclid']], ['g', ['gclid', 'gbraid', 'wbraid', 'dclid']]];
+      ['fb', ['fbclid']], ['g', ['gclid', 'gbraid', 'wbraid', 'dclid']],
+      ['gclid', ['gclid']], ['gbraid', ['gbraid']], ['wbraid', ['wbraid']], ['dclid', ['dclid']]];
     for (var i = 0; i < fields.length; i++) {
       var v = pickParam(q, fields[i][1]);
-      if (v) t[fields[i][0]] = trunc(v, 120);
+      if (v) t[fields[i][0]] = trunc(v, /^(sc|tt|fb|g|gclid|gbraid|wbraid|dclid)$/.test(fields[i][0]) ? 512 : 120);
     }
+    t.full = 1;
     if (t.fb && placeholderFbclid(t.fb)) delete t.fb;
     if (refHostName) t.h = refHostName.slice(0, 80);
     if (url) t.u = trunc(url, 1000);
@@ -249,7 +251,7 @@
     for (var i = 0; i < list.length; i++) if (list[i] && list[i].ts >= cutoff) out.push(list[i]);
     return out.slice(-TOUCH_MAX);
   }
-  function touchKey(t) { return [t.k, t.s, t.a, t.ux, t.uc, t.sc, t.tt, t.fb, t.g, t.h].join('|'); }
+  function touchKey(t) { return [t.k, t.s, t.a, t.ux, t.uc, t.sc, t.tt, t.fb, t.g, t.gclid, t.gbraid, t.wbraid, t.dclid, t.h].join('|'); }
   function addTouch(t) {
     var list = readTouches(t.ts);
     var last = list[list.length - 1];
@@ -347,38 +349,70 @@
   // Click IDs the theme saves itself (darlenatheme attribution-links.js) with the time of the click. They
   // outlast a visit and date clicks the platforms' cookies cannot (Snap's _scclid has no date; TikTok keeps
   // no readable click cookie).
-  var PRIOR_KEYS = [['sc', 'snap_ScCid'], ['tt', 'tiktok_ttclid'], ['fb', 'darlena_fbclid']];
+  var PRIOR_KEYS = [['sc', 'snap_ScCid'], ['tt', 'tiktok_ttclid'], ['fb', 'darlena_fbclid'],
+    ['gclid', 'darlena_gclid'], ['gbraid', 'darlena_gbraid'], ['wbraid', 'darlena_wbraid'], ['dclid', 'darlena_dclid']];
   function priorClicks() {
-    var o = {}, any = false;
+    // Start's head script can run before the theme saves the landing. Use the most
+    // recent direct click, retaining the first timestamp of a replayed link.
+    var o = {}, any = false, history = readTouches(now());
+    // Landing still counts when storage is unavailable (e.g. restricted WebView).
+    if (touch && touch.k === 'ad' && !touch.o && !history.length) history.push(touch);
     for (var i = 0; i < PRIOR_KEYS.length; i++) {
-      var v = lsGet(PRIOR_KEYS[i][1]);
-      if (!v || (PRIOR_KEYS[i][0] === 'fb' && placeholderFbclid(v))) continue;
-      o[PRIOR_KEYS[i][0]] = trunc(v, 500);
-      var at = parseInt(lsGet(PRIOR_KEYS[i][1] + '_ts') || '', 10);
-      if (at) o[PRIOR_KEYS[i][0] + '_at'] = at;
+      var code = PRIOR_KEYS[i][0], key = PRIOR_KEYS[i][1];
+      var v = lsGet(key), at = parseInt(lsGet(key + '_ts') || '', 10) || 0;
+      if (code === 'fb' && placeholderFbclid(v)) { v = null; at = 0; }
+      var seen = {};
+      for (var j = 0; j < history.length; j++) {
+        var t = history[j], value = t[code];
+        // Old tracker versions cut tt/fb at 120. Never repurpose those fragments.
+        if (!value || t.o || t.k !== 'ad' || (!t.full && (code === 'tt' || code === 'fb'))) continue;
+        if (/^(?:0|null|undefined|none|false|ttclid|gclid|gbraid|wbraid|dclid|sccid)$/i.test(value)) continue;
+        if (seen[':' + value]) continue;
+        seen[':' + value] = true;
+        var first = lsGet(key + ':seen:' + value);
+        var ts = first ? Number(first) : t.ts;
+        if (!ts || ts <= at || (value === v && at)) continue;
+        v = value; at = ts;
+      }
+      if (!v || /^(?:0|null|undefined|none|false|ttclid|gclid|gbraid|wbraid|dclid|sccid)$/i.test(v)) continue;
+      o[code] = trunc(v, 512);
+      if (at) o[code + '_at'] = at;
       any = true;
     }
     return any ? o : null;
   }
-  // Salla's cart ID as the theme last saw it (this tab's cart journey, else the longer-lived cart record).
-  // Salla puts the same ID on the order as checkout_id, so an order can be matched without a thank-you page.
+  function validCartId(value) {
+    if (typeof value !== 'string' && typeof value !== 'number') return null;
+    if (typeof value === 'number' && value > 9007199254740991) return null;
+    return value && /^[\w-]{1,40}$/.test(String(value)) && !/^(0|null|undefined|false)$/.test(String(value)) ? String(value) : null;
+  }
+  function isStart() { return !!dataLayerFind(function (x) { return x.darlena_theme === 'react'; }); }
   function cartId() {
-    var id = null;
+    // Twilight stores 19-digit IDs as strings. An SDK reset takes precedence
+    // over any old journey left by another cart or account.
+    var sdk = w.salla && w.salla.storage;
+    if (sdk && typeof sdk.get === 'function') return safe(function () { return validCartId(sdk.get('cart.id')); }) || null;
+    var id = safe(function () {
+      var cart = JSON.parse(lsGet('cart') || 'null');
+      if (!cart) cart = (JSON.parse(lsGet('salla') || '{}') || {}).cart;
+      return validCartId(cart && cart.id);
+    });
+    if (id || isStart()) return id || null;
     safe(function () {
       var j = JSON.parse(w.sessionStorage.getItem('darlena:cart-journey:v1') || 'null');
-      if (j && j.cart) id = String(j.cart);
+      if (j) id = validCartId(j.cart);
     });
     if (!id) safe(function () {
       var r = JSON.parse(lsGet('darlena:reco:v1:cart') || 'null');
-      if (r && r.cart && (!r.at || now() - r.at < 30 * 86400000)) id = String(r.cart);
+      if (r && (!r.at || now() - r.at < 30 * 86400000)) id = validCartId(r.cart);
     });
-    return id && /^[\w-]{1,40}$/.test(id) ? id : null;
+    return id || null;
   }
   function platformIds() {
     var o = {}, any = false;
     for (var i = 0; i < COOKIES.length; i++) {
       var v = cookieGet(COOKIES[i]);
-      if (v) { o[COOKIES[i]] = trunc(v, 300); any = true; }
+      if (v) { o[COOKIES[i]] = trunc(v, 512); any = true; }
     }
     return any ? o : null;
   }
@@ -408,7 +442,7 @@
     return e ? {name: trunc(e.page.pageName, 64), app: e.page.mobileApp ? 1 : 0} : null;
   }
   function productIdFromPath(path) {
-    var m = /\/p(\d{5,})(?:[\/?#]|$)/.exec(path || '');
+    var m = /\/(?:p|products\/)(\d{5,})(?:[\/?#]|$)/.exec(path || '');
     return m ? m[1] : null;
   }
   // A logged-in customer only. Salla also gives guests an id (a 32-character token, type 'guest').
@@ -507,7 +541,7 @@
   function identity() {
     var u = sallaUser();
     if (!u) return Promise.resolve(null);
-    var phone = normalizePhone(u.mobile, u.country_code);
+    var phone = normalizePhone(u.mobile || u.phone, u.country_code);
     var email = normalizeEmail(u.email);
     return Promise.all([sha256(phone), sha256(email)]).then(function (h) {
       return {key: String(u.id), cid: String(u.id), ph: h[0], em: h[1], cc: u.country_code || null};
@@ -584,6 +618,19 @@
     var e = {t: type, id: uuid(), ts: now(), seq: nextSeq(), path: path, page: pageInfo(),
       cid: u ? String(u.id) : null};
     if (extra) for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) e[k] = extra[k];
+    // The checkout beacon must flush before navigation, including immediately
+    // after login. Reuse the synchronous fallback for these short inputs.
+    if (u && (type === 'add_to_cart' || type === 'checkout_start' || type === 'ids')) {
+      var phone = normalizePhone(u.mobile || u.phone, u.country_code), email = normalizeEmail(u.email);
+      if (phone) e.ph = sha256Fallback(phone);
+      if (email) e.em = safe(function () { return sha256Fallback(utf8(email)); });
+    }
+    var consent = w.__darlenaGoogleConsent;
+    if (consent) ['ad_storage', 'ad_user_data', 'ad_personalization', 'analytics_storage'].forEach(function (key) {
+      if (consent[key] !== 'granted' && consent[key] !== 'denied') return;
+      if (!e.google_consent) e.google_consent = {};
+      e.google_consent[key] = consent[key];
+    });
     lsSet('dl_sat', String(e.ts));
     return e;
   }
@@ -675,7 +722,7 @@
       if (!id) return;
       lsSet('dl_idsid', id.key + '|' + sid);
       var li = landingInfo();
-      enqueue(make('identify', withIdentity({via: trigger, lurl: li.lurl, ids: platformIds(), pc: priorClicks(), ua: ua,
+      enqueue(make('identify', withIdentity({via: trigger, cart_id: cartId(), lurl: li.lurl, ids: platformIds(), pc: priorClicks(), ua: ua,
         tp: readTouches(now())}, id)), true);
     })['catch'](function () {}).then(function () { identifying = false; });
   }
@@ -779,7 +826,7 @@
             enqueue(make('add_to_cart', {pid: productId != null ? String(productId) : null,
               total: c && c.total != null ? Number(c.total) || null : null,
               items: c && c.count != null ? c.count : null,
-              cart_id: c && c.id != null && /^[\w-]{1,40}$/.test(String(c.id)) ? String(c.id) : cartId()}), false);
+              cart_id: validCartId(c && c.id) || cartId(), ids: platformIds(), pc: priorClicks(), ua: ua}), false);
           });
         });
       }
@@ -796,9 +843,34 @@
     });
     return true;
   }
+  api.checkoutStart = function (id) {
+    safe(function () {
+      var cart = validCartId(id) || cartId(), key = sid + '|' + (cart || '');
+      if (lsGet('dl_cks') === key) return;
+      lsSet('dl_cks', key);
+      checkIdentity('checkout');
+      enqueue(make('checkout_start', {lurl: landingInfo().lurl, ids: platformIds(), pc: priorClicks(),
+        cart_id: cart, ua: ua, tp: readTouches(now())}), true);
+    });
+  };
+  api.spaPageview = function (opts) {
+    safe(function () {
+      var next = sanitizeUrl(opts.url || w.location.href), li = landingInfo();
+      var q = readParams(searchOf(next));
+      path = pathOf(next) || trunc(w.location.pathname, 300);
+      var t = q.ad ? makeTouch(q.q, '', now(), 'ad', next) : null;
+      var added = t && addTouch(t);
+      var event = make('pv', {land: 0, nav: 'spa', url: next, ref: sanitizeUrl(opts.referrer),
+        lurl: li.lurl, lat: li.lat, furl: li.furl, fat: li.fat, pid: productIdFromPath(path),
+        touch: t, tnew: added ? 1 : 0, tpn: readTouches(now()).length, q: q.n ? q.q : null,
+        ua: ua, uai: uaInfo, uah: hints, dev: device(), ids: platformIds(), pc: priorClicks(), cart_id: cartId()});
+      identity().then(function (id) { enqueue(withIdentity(event, id), true); });
+    });
+  };
   function onCheckoutClick(ev) {
     safe(function () {
-      if (!/^\/cart\/?$/i.test(w.location.pathname)) return;
+      // Start calls checkoutStart after client validation, including outside /cart.
+      if (isStart() || !/^\/(?:(?:ar|en)\/)?cart\/?$/i.test(w.location.pathname)) return;
       var el = ev.target, depth = 0;
       while (el && depth < 6) {
         var tag = (el.tagName || '').toLowerCase();
@@ -806,11 +878,7 @@
           var text = (el.textContent || '').replace(/\s+/g, ' ').trim();
           var href = el.getAttribute && (el.getAttribute('href') || '');
           if (/\u0625\u062A\u0645\u0627\u0645 \u0627\u0644\u0637\u0644\u0628|\u0627\u062A\u0645\u0627\u0645 \u0627\u0644\u0637\u0644\u0628|checkout|complete order/i.test(text) || /checkout/i.test(href)) {
-            if (lsGet('dl_cks') === sid) return;
-            lsSet('dl_cks', sid);
-            checkIdentity('checkout');
-            enqueue(make('checkout_start', {lurl: landingInfo().lurl, ids: platformIds(), pc: priorClicks(), cart_id: cartId(),
-              tp: readTouches(now())}), true);
+            api.checkoutStart();
             return;
           }
         }
@@ -871,7 +939,7 @@
       var sig = idsSignature(ids);
       if (sig && sig !== (lsGet('dl_ckv') || '')) {
         lsSet('dl_ckv', sig);
-        enqueue(make('ids', {ids: ids}), false);
+        enqueue(make('ids', {ids: ids, pc: priorClicks(), cart_id: cartId(), ua: ua}), false);
       }
     });
   }, 6000);

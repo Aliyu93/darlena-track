@@ -405,7 +405,8 @@ test('the placeholder "fbclid=fbclid" (copied into a Google Ads link) is not a M
   assert.strictEqual(pv.touch.s, 'google');
   assert.strictEqual(pv.touch.fb, undefined, 'the placeholder is not kept as a Meta click ID');
   assert.ok(pv.touch.g.startsWith('CjwKCAjwrbfWBhAe'));
-  assert.strictEqual(pv.pc, null, 'a saved placeholder is not sent as a Meta click');
+  assert.strictEqual(pv.pc.fb, undefined, 'a saved placeholder is not sent as a Meta click');
+  assert.strictEqual(pv.pc.gclid, pv.touch.g);
   // Every other fbclid still counts, short or long.
   for (const v of ['PAZXh0bgNhZW0BMABkaWQBqzm3NIEw7nNydGMGYXBwX2lk', 'IwAR3x', 'abc']) {
     const meta = makeEnv({url: 'https://darlena.com/p1?fbclid=' + v});
@@ -419,4 +420,60 @@ test('the placeholder "fbclid=fbclid" (copied into a Google Ads link) is not a M
   const r = makeEnv({url: 'https://darlena.com/', storage: real});
   await wait(400);
   assert.strictEqual(evsOf(r.api)[0].pc.fb, 'IwAR3xyz');
+});
+
+test('Start landing before hydration, SPA cart, callback and SDK reset', async () => {
+  let added, cart = '3214000123456789012';
+  const tt = 't'.repeat(331);
+  const storage = memoryStorage({tiktok_ttclid: 'old', tiktok_ttclid_ts: String(Date.now() - 1000)});
+  const salla = {storage: {get: key => key === 'cart.id' ? cart : null},
+    config: {get: () => ({id: 123, phone: USER.mobile})},
+    event: {cart: {onItemAdded: fn => { added = fn; }}}, onReady: fn => fn()};
+  const {api, window} = makeEnv({storage, salla, cookies: '_ttp=browser; _gcl_aw=GCL.123.g',
+    url: 'https://darlena.com/ar/redirect/products/123456?ttclid=' + tt + '&gclid=g&gbraid=b&wbraid=w&dclid=d'});
+  await wait(40);
+  const pv = evsOf(api)[0];
+  assert.strictEqual(pv.pid, '123456');
+  assert.strictEqual(pv.ph, sha('966512345678'));
+  assert.strictEqual(pv.q.ttclid, tt);
+  assert.strictEqual(pv.touch.tt, tt);
+  assert.strictEqual(pv.pc.tt, tt);
+  assert.ok(!pv.google_consent);
+  for (const key of ['gclid','gbraid','wbraid','dclid']) {
+    assert.strictEqual(pv.touch[key], pv.pc[key]);
+    assert.ok(pv.pc[key + '_at'] > 0);
+  }
+  window.__darlenaGoogleConsent = {ad_storage: 'granted', ad_user_data: 'denied', ad_personalization: true, analytics_storage: 'granted', x: 'granted'};
+  added({data: {cart: {count: 1}}}, '123456');
+  api.spaPageview({url: 'https://darlena.com/ar/cart', referrer: pv.url});
+  await wait(40);
+  api.checkoutStart(cart);
+  api.checkoutStart(cart);
+  const events = evsOf(api);
+  assert.strictEqual(JSON.stringify(events.map(e => e.t)), JSON.stringify(['pv','add_to_cart','pv','checkout_start']));
+  for (const e of events.slice(1)) {
+    assert.strictEqual(e.cart_id, cart);
+    assert.strictEqual(e.ids._ttp, 'browser');
+    assert.strictEqual(e.ph, sha('966512345678'));
+    assert.strictEqual(e.pc.tt, tt);
+    assert.strictEqual(JSON.stringify(e.google_consent), '{"ad_storage":"granted","ad_user_data":"denied","analytics_storage":"granted"}');
+  }
+  assert.strictEqual(events[2].path, '/ar/cart');
+  assert.strictEqual(events[2].url, 'https://darlena.com/ar/cart');
+  assert.strictEqual(events[3].path, '/ar/cart');
+  cart = null;
+  storage.setItem('darlena:reco:v1:cart', JSON.stringify({cart: '9999'}));
+  added({data: {cart: {id: 3214000123456789012}}}, '123456');
+  assert.strictEqual(evsOf(api).at(-1).cart_id, null);
+});
+
+test('a replayed landing does not replace a newer stored click or renew its date', async () => {
+  const ts = Date.now() - 3600000;
+  const storage = memoryStorage({tiktok_ttclid: 'newer', tiktok_ttclid_ts: String(ts),
+    'tiktok_ttclid:seen:replay': String(ts - 123), darlena_fbclid: 'fbclid'});
+  const {api} = makeEnv({url: 'https://darlena.com/p123456?ttclid=replay&gclid=undefined', storage});
+  await wait(30);
+  assert.strictEqual(evsOf(api)[0].pc.tt, 'newer');
+  assert.strictEqual(evsOf(api)[0].pc.tt_at, ts);
+  assert.strictEqual(evsOf(api)[0].pc.gclid, undefined);
 });
