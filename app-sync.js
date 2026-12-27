@@ -1,5 +1,5 @@
 /*
- * app-sync v1.1.0: sends what a shopper does on darlena.com (bag, sizes, hearts, search and filters) to our own log, so
+ * app-sync v1.1.1: sends what a shopper does on darlena.com (bag, sizes, hearts, search and filters) to our own log, so
  * our app can show it to her. For the new storefront (TanStack Start, darlenastart), loaded from jsDelivr after dl-track.js.
  * The old theme keeps its own copy in Salla's custom JS (darlenaapp logic/website-custom-js-app-sync.md, v1.0.0); both set
  * window.__darlenaWebAppSyncV1, so they never run together. Same messages, so the collector and the app need no change.
@@ -17,7 +17,7 @@
     if (HOSTS.indexOf(String(w.location.hostname || '').toLowerCase()) === -1) return;
     w.__darlenaWebAppSyncV1 = 1;
 
-    var VERSION = '1.1.0';
+    var VERSION = '1.1.1';
     var ENDPOINT = cfg.endpoint || 'https://darlena.shop/collectTouch';
     var ENDPOINT_V4 = cfg.endpointV4 === null ? null : (cfg.endpointV4 || 'https://darlena.co/collectTouch');
     var DRY_RUN = cfg.dryRun === true;
@@ -352,12 +352,6 @@
       var id = prev.cart || String(prev.sig || '').split('|')[0];
       return id && id !== 'none' ? id : null;
     }
-    // A plain read of her bag by its number. Not salla.cart.details(): the storefront's engine answers that call's
-    // "not found" event by giving the shopper another bag.
-    function fetchCart(id) {
-      return quietly(function () { return w.salla.cart.api.request(['details', id], {params: {'with': ['options']}}); })
-        .then(function (res) { return (res && res.data && res.data.cart) || (res && res.cart) || (res && res.data) || null; });
-    }
     var cartTimer = null, cartTrigger = null, cartBusy = false, cartNext = null, resetTimer = null;
     // 'updated' comes in the middle of an add, when Salla does not have the piece's size yet: the add's own event is next.
     function scheduleCart(trigger) {
@@ -370,11 +364,11 @@
     }
     function syncCart(trigger) {
       var id = currentCartId();
-      if (!id) return;
+      if (!id || !w.__darlenaCartItems) return;
       if (cartBusy) { cartNext = trigger; return; }
       cartBusy = true;
       var done = false;
-      var finish = function (cart) {
+      var finish = function (items) {
         if (done) return;
         done = true;
         cartBusy = false;
@@ -382,15 +376,15 @@
         var next = cartNext;
         cartNext = null;
         if (next) scheduleCart(next); // she changed the bag meanwhile: this answer is old
-        else if (cart && Array.isArray(cart.items) && currentCartId() === id) sendCart(id, readLines(cart.items), trigger);
+        else if (Array.isArray(items) && currentCartId() === id) sendCart(id, readLines(items), trigger);
       };
       var giveUp = later(function () { finish(null); }, 8000);
       // Refused or no answer: say nothing, the next change or page tries again. Unless she just removed her last piece:
       // Salla can delete an empty bag.
       var refused = function () {
-        finish(trigger === 'item_deleted' && !storedCartCount() && lastFilledCart() === id ? {items: []} : null);
+        finish(trigger === 'item_deleted' && !storedCartCount() && lastFilledCart() === id ? [] : null);
       };
-      try { fetchCart(id).then(finish, refused)['catch'](function () {}); } catch (e) { finish(null); }
+      try { w.__darlenaCartItems().then(finish, refused)['catch'](function () {}); } catch (e) { finish(null); }
     }
     // Salla also drops the bag for a moment while it swaps a dead one or retries checkout, and the storefront puts it back.
     function onCartReset() {
@@ -562,6 +556,8 @@
       later(syncWishlist, 2500);
       return true;
     }
+    // The theme can hydrate after this optional script has loaded.
+    d.addEventListener('theme::ready', guard(checkStoredCart));
     var page = null;
     function onPage() {
       var key = pagePath();

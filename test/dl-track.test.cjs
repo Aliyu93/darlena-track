@@ -504,3 +504,16 @@ test('a replayed landing does not replace a newer stored click or renew its date
   assert.strictEqual(evsOf(api)[0].pc.tt_at, ts);
   assert.strictEqual(evsOf(api)[0].pc.gclid, undefined);
 });
+
+test('social browser checkouts are web even with a Salla mobile flag, preserving an app bridge', async () => {
+  for (const ua of [IPHONE_SNAP, 'Android; wv TikTok/39.1.0']) {
+    for (const native of [false, true]) {
+      const salla = {mobile: {hasNativeHost: () => native}, config: {get: key => key.endsWith('s-app-os') ? 'browser' : null}};
+      const dataLayer = [{page: {mobileApp: 1, pageName: 'cart'}}];
+      const {api} = makeEnv({salla, ua, dataLayer, url: 'https://darlena.com/cart'});
+      await wait(30);
+      api.checkoutStart('1234567890123456789');
+      assert.strictEqual(evsOf(api).find(e => e.t === 'checkout_start').page.app, Number(native));
+    }
+  }
+});

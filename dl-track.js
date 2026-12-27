@@ -1,5 +1,5 @@
 /*!
- * darlena-track v0.3.1
+ * darlena-track v0.3.2
  * First-party ad-click and visitor log for darlena.com, served from jsDelivr
  * (loaded through Salla custom code or GTM; no theme change).
  *
@@ -43,7 +43,7 @@
     if (!w || !d || !w.location || (w.__dlTrack && w.__dlTrack.version)) return;
   } catch (e) { return; }
 
-  var VERSION = '0.3.1';
+  var VERSION = '0.3.2';
   var cfg = w.DL_TRACK_CONFIG || {};
   var ENDPOINT = cfg.endpoint || 'https://darlena.shop/collectTouch';
   var ENDPOINT_V4 = cfg.endpointV4 === null ? null : (cfg.endpointV4 || 'https://darlena.co/collectTouch');
@@ -439,7 +439,15 @@
   }
   function pageInfo() {
     var e = dataLayerFind(function (x) { return x.page && x.page.pageName; });
-    return e ? {name: trunc(e.page.pageName, 64), app: e.page.mobileApp ? 1 : 0} : null;
+    if (!e) return null;
+    // Salla's mobile flag also covers some ad browsers. Preserve real app hosts.
+    var social = uaInfo.app === 'Snapchat' || uaInfo.app === 'TikTok';
+    var native = social && (w.ReactNativeWebView || safe(function () {
+      var sdk = w.salla;
+      return (sdk.mobile && sdk.mobile.hasNativeHost && sdk.mobile.hasNativeHost()) ||
+        /^(ios|android)$/i.test(sdk.config.get('jitsu.context.extra.headers.s-app-os'));
+    }));
+    return {name: trunc(e.page.pageName, 64), app: e.page.mobileApp && (!social || native) ? 1 : 0};
   }
   function productIdFromPath(path) {
     var m = /\/(?:p|products\/)(\d{5,})(?:[\/?#]|$)/.exec(path || '');

@@ -37,8 +37,8 @@ function page(opts = {}) {
       cart: c ? {id: c} : null})[k]; }},
     cart: {api: {
       details() { throw new Error('must not be used: a refusal makes the engine replace the bag'); },
-      request: async (args, o) => { cart.reads++; assert.deepStrictEqual(plain([args, o]), [['details', cart.current], {params: {with: ['options']}}]);
-        return cart.answer ? cart.answer() : {data: {cart: {id: cart.current, items: cart.items}}}; }}, event: {}},
+      request: () => { throw new Error('background sync must never use cart.api.request'); },
+    }, event: {}},
     wishlist: {api: {request: async () => opts.wishlist}},
     api: {quiet: 0, withoutNotifier(run) { this.quiet++; return run(); }},
     event: {on: bus.on},
@@ -47,6 +47,10 @@ function page(opts = {}) {
     querySelector: sel => (/data-pdp-opt="size"/.test(sel) && opts.sizeField ? {name: opts.sizeField, getAttribute: () => opts.sizeField} : null)};
   const window = {location: url, document, localStorage: local, sessionStorage: session, screen: {width: 393, height: 852},
     navigator: {userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) Snapchat/13.9'}, crypto: {randomUUID: () => crypto.randomUUID()},
+    __darlenaCartItems: async () => {
+      cart.reads++;
+      return cart.answer ? cart.answer() : cart.items;
+    },
     DL_TRACK_CONFIG: {dryRun: true}, addEventListener: win.on, salla: opts.lateSalla ? undefined : salla,
     __dlTrack: opts.lateTracker ? undefined : {version: '0.2.6'}, ...opts.window};
   const timer = (fn, ms, every) => { timers.set(++seq, {fn, at: clock + (ms || 0), every}); return seq; };
@@ -88,7 +92,7 @@ test('bag: exact piece, size and number; one message per real change', async () 
   assert.strictEqual(e.cart_id, '1234567890123456789');
   assert.deepStrictEqual(e.cart_items, [{pid: '617625555', qty: 2, item_id: '9', size: '56', opt_val_id: '77'}]);
   assert.deepStrictEqual([e.items, e.data], [2, {trigger: 'item_added', empty: 0, lines: 1}]);
-  assert.ok(p.salla.api.quiet > 0, 'read without Salla messages on the page');
+  assert.equal(p.cart.reads, 1);
   p.bus('cart::updated', {count: 1});
   p.go('/ar/cart');
   await p.run(3000);
@@ -107,6 +111,19 @@ test('bag: Salla shows a new piece before its size; only the finished one is sen
   p.cart.items = [line(1, 11, '54', 7, {quantity: 3})];
   p.bus('cart::updated'); await p.run(2000);
   assert.strictEqual(p.sent('cart_sync').at(-1).items, 3, 'an update on its own still counts');
+});
+
+test('bag: waits for the storefront reader without touching SDK cart methods', async () => {
+  const p = page({cart: {current: 'c1', items: [line(1, 11, '54', 7)]}, window: {__darlenaCartItems: undefined}});
+  let writes = 0;
+  p.salla.cart.api.request = () => { writes++; };
+  await p.run(3000);
+  assert.equal(writes, 0);
+  assert.equal(p.sent('cart_sync').length, 0);
+  p.window.__darlenaCartItems = async () => p.cart.items;
+  p.signal('theme::ready');
+  await p.run(2000);
+  assert.equal(p.sent('cart_sync').length, 1);
 });
 
 test('bag: opening the cart, or arriving with a bag, sends it without a reload', async () => {
@@ -162,7 +179,7 @@ test('bag: a change during a slow read sends the newer bag only, and a stuck rea
   await p.run(3000);
   p.cart.current = 'c1'; p.cart.items = [line(1, 11, '54', 7)];
   let release;
-  p.cart.answer = () => new Promise(r => { release = () => r({data: {cart: {id: 'c1', items: [line(1, 11, '54', 7)]}}}); });
+  p.cart.answer = () => new Promise(r => { release = () => r([line(1, 11, '54', 7)]); });
   p.bus('cart::item.added'); await p.run(400);
   p.cart.answer = null; p.cart.items = [line(1, 11, '54', 7), line(2, 22, '56', 8)];
   p.bus('cart::item.added'); await p.run(400);
