@@ -1,5 +1,5 @@
 /*!
- * darlena-track v0.3.2
+ * darlena-track v0.3.3
  * First-party ad-click and visitor log for darlena.com, served from jsDelivr
  * (loaded through Salla custom code or GTM; no theme change).
  *
@@ -43,7 +43,7 @@
     if (!w || !d || !w.location || (w.__dlTrack && w.__dlTrack.version)) return;
   } catch (e) { return; }
 
-  var VERSION = '0.3.2';
+  var VERSION = '0.3.3';
   var cfg = w.DL_TRACK_CONFIG || {};
   var ENDPOINT = cfg.endpoint || 'https://darlena.shop/collectTouch';
   var ENDPOINT_V4 = cfg.endpointV4 === null ? null : (cfg.endpointV4 || 'https://darlena.co/collectTouch');
@@ -660,7 +660,7 @@
   var V4_TYPES = {pv: 1, identify: 1, checkout_start: 1, purchase: 1};
   function enqueue(evt, urgent) {
     api.queue.push(evt);
-    log('queued', evt.t, evt);
+    log('queued', evt.t, evt.t === 'checkout_link' ? undefined : evt);
     if (urgent) { flush(); return; }
     if (!flushTimer) flushTimer = setTimeout(flush, FLUSH_DELAY_MS);
   }
@@ -863,9 +863,17 @@
   };
   // The theme deduplicates Salla's successful mini-checkout responses. The separate
   // cart in SDK storage and its reminder / dedup key must never be used here.
-  api.buyNowCheckout = function (item) {
+  api.buyNowCheckout = function (item, reminderLink) {
     safe(function () {
-      enqueue(make('checkout_start', {via: 'buy_now', pid: item.pid, total: item.total,
+      var miniCart = typeof item.cart_id === 'string' && /^[1-9][0-9]{0,39}$/.test(item.cart_id) ? item.cart_id : undefined;
+      // The reminder worker reads a separate checkout_link in this same first-party batch.
+      // Keep the private link out of checkout_start and the IPv4 copy.
+      var path = miniCart && typeof reminderLink === 'string' &&
+        reminderLink.match(/^https?:\/\/(?:www\.)?darlena\.com(\/(?:[a-z]{2}\/)?checkout(?:-next)?\/[A-Za-z0-9]{40,80})$/);
+      if (path) {
+        enqueue(make('checkout_link', {via: 'buy_now', data: {cart_id: miniCart, link: 'https://darlena.com' + path[1]}}), false);
+      }
+      enqueue(make('checkout_start', {via: 'buy_now', pid: item.pid, total: item.total, cart_id: miniCart,
         items: item.quantity, data: {currency: item.currency}, lurl: landingInfo().lurl,
         ids: platformIds(), pc: priorClicks(), ua: ua, tp: readTouches(now())}), true);
     });

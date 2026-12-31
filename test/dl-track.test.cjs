@@ -467,6 +467,59 @@ test('Start landing before hydration, SPA cart, callback and SDK reset', async (
   assert.strictEqual(evsOf(api).at(-1).cart_id, null);
 });
 
+test('Buy now binds the Snapchat pair to the exact mini cart in the original checkout beacon', async () => {
+  const cart_id = '3234441003834328494';
+  const salla = {storage: {get: () => '9999999999999999999'}};
+  const {api} = makeEnv({salla, cookies: '_scid=snap-browser',
+    url: 'https://darlena.com/p123456?ScCid=click123'});
+  await wait(40);
+  const item = {pid: '123456', cart_id, total: 549, quantity: 1, currency: 'SAR', url: 'private'};
+  api.buyNowCheckout(item);
+  const checkouts = evsOf(api).filter(e => e.t === 'checkout_start');
+  assert.strictEqual(checkouts.length, 1);
+  const [e] = checkouts;
+  assert.strictEqual(e.cart_id, cart_id);
+  assert.strictEqual(e.via, 'buy_now');
+  assert.strictEqual(e.ids._scid, 'snap-browser');
+  assert.strictEqual(e.pc.sc, 'click123');
+  assert.ok(e.pc.sc_at);
+  assert.ok(!JSON.stringify(e).includes('private'));
+  for (const bad of [Number(cart_id), 'checkout-token', '0']) {
+    api.buyNowCheckout({...item, cart_id: bad});
+    assert.strictEqual(evsOf(api).at(-1).cart_id, undefined);
+  }
+});
+
+test('Buy Now keeps a valid reminder link separate in the same first-party batch, even for guests', async () => {
+  const {api} = makeEnv({url: 'https://darlena.com/p123456'});
+  await wait(40);
+  const cart_id = '3234441003834328494';
+  const item = {pid: '123456', cart_id, total: 549, quantity: 1, currency: 'SAR'};
+  const link = 'https://darlena.com/checkout-next/' + 'X'.repeat(56);
+  api.buyNowCheckout(item, link);
+  const {body, v4} = api.sent.at(-1);
+  const [saved, tap] = body.ev;
+  assert.deepStrictEqual(body.ev.map(e => e.t), ['checkout_link', 'checkout_start']);
+  assert.equal(saved.via, 'buy_now');
+  assert.deepStrictEqual(saved.data, {cart_id, link});
+  assert.equal(tap.cart_id, cart_id);
+  assert.equal(tap.pid, item.pid);
+  assert.ok(!JSON.stringify([tap, v4]).includes(link));
+  for (const origin of ['http://www.darlena.com', 'https://www.darlena.com', 'http://darlena.com']) {
+    api.buyNowCheckout(item, link.replace('https://darlena.com', origin));
+    const pair = api.sent.at(-1).body.ev;
+    assert.deepStrictEqual(pair.map(e => e.t), ['checkout_link', 'checkout_start']);
+    assert.deepStrictEqual(pair[0].data, {cart_id, link});
+    assert.equal(pair[1].cart_id, cart_id);
+  }
+  api.buyNowCheckout({...item, cart_id: undefined}, link);
+  api.buyNowCheckout(item, link + '?token=private');
+  api.buyNowCheckout(item, link.replace('darlena.com', 'other.example'));
+  api.buyNowCheckout(item, link.replace('darlena.com', 'www.darlena.com.example.org'));
+  assert.equal(evsOf(api).filter(e => e.t === 'checkout_link').length, 4);
+  assert.equal(evsOf(api).filter(e => e.t === 'checkout_start').length, 8);
+});
+
 test('Buy now carries ad and buyer data without borrowing a cart or consuming its checkout', async () => {
   const cart = '3214000123456789012';
   const salla = {storage: {get: key => key === 'cart.id' ? cart : null},
